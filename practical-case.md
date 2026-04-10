@@ -24,6 +24,54 @@
 3. Запустите `docker compose up -d`.
 4. Проверьте `docker ps`.
 
+**Решение:**
+```yaml
+# docker-compose.yml
+version: '3.8'
+services:
+  publisher:
+    image: postgres:17
+    container_name: postgres_publisher
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: source_db
+    ports:
+      - "5439:5432"
+    volumes:
+      - ./custom_postgresql.conf:/etc/postgresql/postgresql.conf
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    networks:
+      - replication_net
+  subscriber:
+    image: postgres:17
+    container_name: postgres_subscriber
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: target_db
+    ports:
+      - "5437:5432"
+    networks:
+      - replication_net
+    depends_on:
+      - publisher
+networks:
+  replication_net:
+    driver: bridge
+```
+```bash
+# custom_postgresql.conf
+listen_addresses = '*'
+wal_level = logical
+max_replication_slots = 10
+max_wal_senders = 10
+```
+```bash
+docker compose up -d
+docker ps
+```
+
 **Разбор:**
 - Publisher слушает на порту 5439, subscriber на 5437.
 - В custom_postgresql.conf обязательно `wal_level = logical` для логической репликации.
@@ -39,6 +87,29 @@
 2. Убедитесь, что `max_replication_slots` и `max_wal_senders` увеличены в custom_postgresql.conf.
 3. Перезапустите: `docker compose down && docker compose up -d`.
 4. Проверьте все три контейнера.
+
+**Решение:**
+```yaml
+# Добавьте в docker-compose.yml
+  subscriber2:
+    image: postgres:17
+    container_name: postgres_subscriber2
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: replica_db
+    ports:
+      - "5438:5432"
+    networks:
+      - replication_net
+    depends_on:
+      - publisher
+```
+```bash
+docker compose down
+docker compose up -d
+docker ps
+```
 
 **Разбор:**
 - Для нескольких реплик увеличьте `max_replication_slots = 10` и `max_wal_senders = 10`.
@@ -59,6 +130,15 @@
    ```
 3. Проверьте на subscriber: `psql -h localhost -p 5437 -U admin -d target_db -c "SELECT * FROM users;"`.
 
+**Решение:**
+```bash
+psql -h localhost -p 5439 -U admin -d source_db -c "
+CREATE TABLE users (id SERIAL PRIMARY KEY, name VARCHAR(50), email VARCHAR(100));
+INSERT INTO users (name, email) VALUES ('Alice', 'alice@example.com');
+"
+psql -h localhost -p 5437 -U admin -d target_db -c "SELECT * FROM users;"
+```
+
 **Разбор:**
 - На репликах таблица должна появиться автоматически, если репликация работает (но для логической — нужно настроить публикации/подписки).
 - Если таблица не появилась, значит репликация не настроена — это нормально на этом этапе.
@@ -72,6 +152,14 @@
 1. На мастере: `psql -h localhost -p 5439 -U admin -d source_db`.
 2. Выполните: `CREATE PUBLICATION users_pub FOR TABLE users;`.
 3. Проверьте: `SELECT * FROM pg_publication;`.
+
+**Решение:**
+```bash
+psql -h localhost -p 5439 -U admin -d source_db -c "
+CREATE PUBLICATION users_pub FOR TABLE users;
+SELECT * FROM pg_publication;
+"
+```
 
 **Разбор:**
 - Публикация позволяет реплицировать изменения в указанных таблицах.
@@ -93,6 +181,16 @@
    ```
 3. Проверьте: `SELECT * FROM pg_subscription;`.
 
+**Решение:**
+```bash
+psql -h localhost -p 5437 -U admin -d target_db -c "
+CREATE SUBSCRIPTION users_sub
+CONNECTION 'host=publisher port=5432 dbname=source_db user=admin password=admin123'
+PUBLICATION users_pub;
+SELECT * FROM pg_subscription;
+"
+```
+
 **Разбор:**
 - `host=publisher` — имя сервиса в Docker-сети.
 - Пароль в строке соединения — используйте кавычки.
@@ -108,6 +206,12 @@
 2. На реплике проверьте: `SELECT * FROM users;`.
 3. Убедитесь, что данные совпадают.
 
+**Решение:**
+```bash
+psql -h localhost -p 5439 -U admin -d source_db -c "INSERT INTO users (name, email) VALUES ('Bob', 'bob@example.com');"
+psql -h localhost -p 5437 -U admin -d target_db -c "SELECT * FROM users;"
+```
+
 **Разбор:**
 - Репликация логическая — копирует изменения, не всю БД.
 - Если данные не появились, проверьте статус подписки: `SELECT * FROM pg_stat_subscription;`.
@@ -121,6 +225,17 @@
 1. На subscriber2: `psql -h localhost -p 5438 -U admin -d replica_db`.
 2. Создайте подписку аналогично заданию 5.
 3. Проверьте данные.
+
+**Решение:**
+```bash
+psql -h localhost -p 5438 -U admin -d replica_db -c "
+CREATE SUBSCRIPTION users_sub2
+CONNECTION 'host=publisher port=5432 dbname=source_db user=admin password=admin123'
+PUBLICATION users_pub;
+SELECT * FROM pg_subscription;
+"
+psql -h localhost -p 5438 -U admin -d replica_db -c "SELECT * FROM users;"
+```
 
 **Разбор:**
 - Каждая реплика нуждается в своей подписке.
@@ -136,6 +251,20 @@
 2. На subscriber2 измените подписку: `ALTER SUBSCRIPTION users_sub CONNECTION 'host=subscriber port=5432 ...';`.
 3. Пересоздайте подписку.
 
+**Решение:**
+```bash
+# На subscriber1
+psql -h localhost -p 5437 -U admin -d target_db -c "CREATE PUBLICATION cascade_pub FOR TABLE users;"
+
+# На subscriber2
+psql -h localhost -p 5438 -U admin -d replica_db -c "
+DROP SUBSCRIPTION users_sub2;
+CREATE SUBSCRIPTION cascade_sub
+CONNECTION 'host=subscriber port=5432 dbname=target_db user=admin password=admin123'
+PUBLICATION cascade_pub;
+"
+```
+
 **Разбор:**
 - Каскадная репликация: реплика реплицирует данные дальше.
 - Нужно `wal_level = logical` на всех уровнях.
@@ -150,6 +279,13 @@
 2. Проверьте на subscriber (должно быть).
 3. Проверьте на subscriber2 (через каскад).
 
+**Решение:**
+```bash
+psql -h localhost -p 5439 -U admin -d source_db -c "INSERT INTO users (name, email) VALUES ('Charlie', 'charlie@example.com');"
+psql -h localhost -p 5437 -U admin -d target_db -c "SELECT * FROM users;"
+psql -h localhost -p 5438 -U admin -d replica_db -c "SELECT * FROM users;"
+```
+
 **Разбор:**
 - Задержка может быть, проверьте статус.
 - Ошибки: "upstream connection failed" — проверьте сеть.
@@ -162,6 +298,20 @@
 1. На мастере: `SELECT * FROM pg_stat_replication;`.
 2. На репликах: `SELECT * FROM pg_stat_subscription;`.
 3. Если проблемы, перезапустите подписки или проверьте логи.
+
+**Решение:**
+```bash
+# На мастере
+psql -h localhost -p 5439 -U admin -d source_db -c "SELECT * FROM pg_stat_replication;"
+
+# На репликах
+psql -h localhost -p 5437 -U admin -d target_db -c "SELECT * FROM pg_stat_subscription;"
+psql -h localhost -p 5438 -U admin -d replica_db -c "SELECT * FROM pg_stat_subscription;"
+
+# Логи
+docker logs postgres_publisher
+docker logs postgres_subscriber
+```
 
 **Разбор:**
 - Мониторьте задержку и состояние.
