@@ -1,40 +1,17 @@
 version: '3.8'
 
 services:
-  # 1. Публикующий сервер (Publisher / Master)
-  publisher:
+  postgres:
     image: postgres:17
-    container_name: postgres_publisher
+    container_name: postgres17
     environment:
       POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin123
-      POSTGRES_DB: source_db
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: mydb
     ports:
-      - "5439:5432"  # Маппинг на порт 5432 хоста
+      - "5434:5432"
     volumes:
-      - ./init-publisher.sql:/docker-entrypoint-initdb.d/init.sql
-      # Монтируем конфиг с wal_level=logical
-      - ./custom_postgresql.conf:/etc/postgresql/postgresql.conf
-    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
-    networks:
-      - replication_net
+      - postgres_data:/var/lib/postgresql/data
 
-  # 2. Сервер-подписчик (Subscriber / Replica)
-  subscriber:
-    image: postgres:17
-    container_name: postgres_subscriber
-    environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin123
-      POSTGRES_DB: target_db
-    ports:
-      - "5437:5432"  # Другой порт, чтобы не конфликтовать с publisher на хосте
-    networks:
-      - replication_net
-    # Подписчик будет ждать, пока запустится публикующий сервер
-    depends_on:
-      - publisher
-
-networks:
-  replication_net:
-    driver: bridge
+volumes:
+  postgres_data:
